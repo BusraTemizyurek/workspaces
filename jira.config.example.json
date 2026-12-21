@@ -1,0 +1,29 @@
+{
+  "site": "acme.atlassian.net",
+  "user": "agent@acme.com",
+  "token": {
+    "env": "JIRA_TOKEN"
+  },
+  "webhookSecret": {
+    "env": "JIRA_WEBHOOK_SECRET"
+  },
+  "start": {
+    "assignee": true,
+    "label": "agent"
+  },
+  "instructions": "Use the playbook skill.",
+  "projects": [
+    {
+      "project": "PROJ",
+      "namespace": "acme-app"
+    },
+    {
+      "project": "API",
+      "namespace": "acme-api",
+      "instructions": "Use the api-work skill.",
+      "start": {
+        "label": "agent"
+      }
+    }
+  ]
+}

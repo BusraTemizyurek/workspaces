@@ -66,9 +66,14 @@ Hard-coded per integration, not configurable.
   `pull_request_review_comment.created`; `workflow_run.completed` (failures
   only); `issues` `opened`, `labeled`, `closed`. `issues.closed`, a merged PR,
   or closing a PR on its own `pr:` workspace terminates the workspace.
-- **Jira**: `issue.created`, `comment.created`, `issue.updated`.
+- **Jira**: `jira:issue_created`, `comment_created`, `jira:issue_updated`
+  (assignee, labels, status, resolution, summary or description changes
+  only). Events caused by the integration user are ignored.
 
 ## Ending
+
+Jira events never terminate: an issue's work ends with its pull requests or
+the workspace's TTL.
 
 A workspace ends (terminate) only on issue closed, PR merged (or closed, for a
 `pr:` workspace), or a manual terminate. Unassigning is ignored: a later event
@@ -78,7 +83,7 @@ workspace, or tell the agent.
 ## Reporting back
 
 The agent posts results itself: `gh` with the app token on GitHub, the Jira
-CLI on Jira. MCP clients stream or poll the message.
+CLI on Jira (not yet: boxes have no Jira credentials). MCP clients stream or poll the message.
 
 ## Config
 
