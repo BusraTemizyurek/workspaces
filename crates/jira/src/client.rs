@@ -87,29 +87,26 @@ impl Workspaces {
         }
     }
 
-    /// Creates the workspace first when `start` holds its instructions; a message
-    /// for a missing workspace without `start` is dropped.
+    /// Creates the workspace if missing, then delivers the message.
     pub async fn deliver(
         &self,
         namespace: &str,
         key: &str,
-        start: Option<&str>,
+        instructions: &str,
         delivery: &str,
         text: &str,
     ) -> Result<()> {
-        if let Some(instructions) = start {
-            let response = send(
-                self.request(namespace, key, false)
-                    .json(&json!({"instructions": instructions})),
-                "create workspace",
-            )
-            .await?;
-            if !matches!(
-                response.status(),
-                StatusCode::CREATED | StatusCode::CONFLICT
-            ) {
-                return Err(unexpected("create workspace", response.status()));
-            }
+        let response = send(
+            self.request(namespace, key, false)
+                .json(&json!({"instructions": instructions})),
+            "create workspace",
+        )
+        .await?;
+        if !matches!(
+            response.status(),
+            StatusCode::CREATED | StatusCode::CONFLICT
+        ) {
+            return Err(unexpected("create workspace", response.status()));
         }
         let response = send(
             self.request(namespace, key, true)
@@ -119,7 +116,6 @@ impl Workspaces {
         .await?;
         match response.status() {
             StatusCode::OK | StatusCode::CREATED | StatusCode::CONFLICT => Ok(()),
-            StatusCode::NOT_FOUND if start.is_none() => Ok(()),
             status => Err(unexpected("post message", status)),
         }
     }

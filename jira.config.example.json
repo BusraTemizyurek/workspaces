@@ -7,10 +7,6 @@
   "webhookSecret": {
     "env": "JIRA_WEBHOOK_SECRET"
   },
-  "start": {
-    "assignee": true,
-    "label": "agent"
-  },
   "instructions": "Use the playbook skill.",
   "projects": [
     {
@@ -20,10 +16,7 @@
     {
       "project": "API",
       "namespace": "acme-api",
-      "instructions": "Use the api-work skill.",
-      "start": {
-        "label": "agent"
-      }
+      "instructions": "Use the api-work skill."
     }
   ]
 }

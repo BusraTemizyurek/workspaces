@@ -1,6 +1,6 @@
 use serde_json::{json, Map, Value};
 
-use crate::config::{valid_project_key, Start};
+use crate::config::valid_project_key;
 
 /// Issue changes worth a turn; edits to other fields (rank, sprint, ...) are ignored.
 const FIELDS: [&str; 6] = [
@@ -23,45 +23,21 @@ pub fn project_of(issue: &str) -> Option<&str> {
     .then_some(project)
 }
 
-/// Whether the issue meets its project's start rule.
-fn started(issue: &Value, start: &Start, account: &str) -> bool {
-    let fields = issue.get("fields");
-    let assigned = start.assignee
-        && fields
-            .and_then(|f| f.pointer("/assignee/accountId"))
-            .and_then(Value::as_str)
-            == Some(account);
-    let labeled = start.label.as_deref().is_some_and(|label| {
-        fields
-            .and_then(|f| f.get("labels"))
-            .and_then(Value::as_array)
-            .is_some_and(|labels| labels.iter().any(|l| l.as_str() == Some(label)))
-    });
-    assigned || labeled
-}
-
-/// `None` drops the event; `Some(start)` delivers it, creating the workspace first when `start`.
-pub(crate) fn route(event: &str, payload: &Value, start: &Start, account: &str) -> Option<bool> {
-    let issue = payload.get("issue")?;
-    let now = started(issue, start, account);
+/// Whether the event should be delivered, creating the workspace if missing.
+pub(crate) fn route(event: &str, payload: &Value) -> bool {
     match event {
-        // A new issue has no workspace yet; only one that meets the rule needs a turn.
-        "jira:issue_created" => now.then_some(true),
-        "jira:issue_updated" => {
-            let relevant = payload
-                .pointer("/changelog/items")
-                .and_then(Value::as_array)
-                .is_some_and(|items| {
-                    items.iter().any(|item| {
-                        item.get("field")
-                            .and_then(Value::as_str)
-                            .is_some_and(|f| FIELDS.iter().any(|x| f.eq_ignore_ascii_case(x)))
-                    })
-                });
-            relevant.then_some(now)
-        }
-        "comment_created" => Some(now),
-        _ => None,
+        "jira:issue_created" | "comment_created" => true,
+        "jira:issue_updated" => payload
+            .pointer("/changelog/items")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("field")
+                        .and_then(Value::as_str)
+                        .is_some_and(|f| FIELDS.iter().any(|x| f.eq_ignore_ascii_case(x)))
+                })
+            }),
+        _ => false,
     }
 }
 

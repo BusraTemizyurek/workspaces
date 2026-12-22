@@ -18,8 +18,8 @@ namespace and key together identify the workspace.
    config separately, with an `init` that clones the project's repositories.
 2. Create a Jira user for the agent and an API token for it. Set `user` to its
    email and `JIRA_TOKEN` to the token. At startup the adapter looks up that
-   user's account id (`GET /rest/api/3/myself`); it fails to start if the
-   lookup fails.
+   user's account id (`GET /rest/api/3/myself`) to ignore its own events; it
+   fails to start if the lookup fails.
 3. In Jira (Settings → System → WebHooks), create a webhook with URL
    `https://<integration-host>/webhook`, a secret, and the events **Issue
    created**, **Issue updated** and **Comment created**. Optionally limit it
@@ -40,26 +40,24 @@ Environment:
 
 Config is validated before listening: `site` is a host name, `user` and the
 secrets are not empty, project keys are valid (`PROJ`, uppercase) and unique,
-namespace names are valid, and each project's start rule can start something.
-Unknown fields are rejected. `instructions` (global, or per project overriding
-it; default `"Use the playbook skill."`, at most 100,000 characters) is sent as
-the workspace's `instructions` when an event creates it. `start` (global, or
-per project overriding it; default `{"assignee": true}`) sets when an issue
-starts: `assignee` when it's assigned to the integration user, `label` when it
-has that label.
+and namespace names are valid. Unknown fields are rejected. `instructions`
+(global, or per project overriding it; default `"Use the playbook skill."`, at
+most 100,000 characters) is sent as the workspace's `instructions` when an
+event creates it.
 
 ## Routing and delivery
 
 | Event | Delivered when | Creates the workspace |
 | --- | --- | --- |
-| `jira:issue_created` | the issue meets its start rule | yes |
-| `jira:issue_updated` | assignee, labels, status, resolution, summary or description changed | if the issue meets its start rule |
-| `comment_created` | always | if the issue meets its start rule |
+| `jira:issue_created` | always | yes |
+| `jira:issue_updated` | assignee, labels, status, resolution, summary or description changed | yes |
+| `comment_created` | always | yes |
 
-Otherwise the event is dropped, and so is a message for a workspace that
-doesn't exist. Events from other projects, other event types and events caused
-by the integration user (the comment's author, else the webhook's `user`) are
-ignored, so the agent's own comments and edits don't start turns.
+Every routed event creates the workspace if missing, regardless of its assignee
+or labels, then delivers the message. Events from other projects, other event
+types and events caused by the integration user (the comment's author, else
+the webhook's `user`) are ignored, so the agent's own comments and edits don't
+start turns.
 
 No event terminates a workspace. Resolving an issue is an ordinary update; its
 work ends with its pull requests (see the GitHub adapter) or the workspace's

@@ -37,25 +37,16 @@ fn configuration_defaults_overrides_and_validation() {
     let project = cfg.project("PROJ").unwrap();
     assert!(cfg.project("proj").is_none());
     assert_eq!(project.instructions(None), "Use the playbook skill.");
-    let start = project.start(cfg.start.as_ref());
-    assert!(start.assignee);
-    assert_eq!(start.label, None);
 
     let mut raw = raw_config();
     raw["instructions"] = json!("global");
-    raw["start"] = json!({"label": "agent"});
     let cfg = config(raw.clone());
     let project = cfg.project("PROJ").unwrap();
     assert_eq!(project.instructions(cfg.instructions.as_deref()), "global");
-    let start = project.start(cfg.start.as_ref());
-    assert!(!start.assignee);
-    assert_eq!(start.label.as_deref(), Some("agent"));
     raw["projects"][0]["instructions"] = json!("mine");
-    raw["projects"][0]["start"] = json!({"assignee": true});
     let cfg = config(raw.clone());
     let project = cfg.project("PROJ").unwrap();
     assert_eq!(project.instructions(cfg.instructions.as_deref()), "mine");
-    assert_eq!(project.start(cfg.start.as_ref()).label, None);
 
     assert!(cfg
         .token
@@ -80,15 +71,6 @@ fn configuration_defaults_overrides_and_validation() {
         *invalid.pointer_mut(pointer).unwrap() = value;
         assert!(Config::parse(&invalid.to_string()).is_err(), "{pointer}");
     }
-    for start in [
-        json!({}),
-        json!({"assignee": false}),
-        json!({"label": "two words"}),
-    ] {
-        let mut invalid = raw_config();
-        invalid["start"] = start.clone();
-        assert!(Config::parse(&invalid.to_string()).is_err(), "{start}");
-    }
     let mut duplicate = raw_config();
     duplicate["projects"]
         .as_array_mut()
@@ -103,6 +85,15 @@ fn configuration_defaults_overrides_and_validation() {
     assert!(Config::parse(&unknown.to_string()).is_err());
     assert!(Workspaces::new("file:///work", None).is_err());
     assert!(Jira::new("https://user@acme.atlassian.net").is_err());
+}
+
+#[test]
+fn configuration_rejects_removed_start_settings() {
+    for pointer in ["", "/projects/0"] {
+        let mut raw = raw_config();
+        raw.pointer_mut(pointer).unwrap()["start"] = json!({"assignee": true, "label": "agent"});
+        assert!(Config::parse(&raw.to_string()).is_err(), "{pointer}");
+    }
 }
 
 #[test]
@@ -243,7 +234,7 @@ fn updated(assignee: Option<&str>, labels: &[&str], field: &str) -> Value {
 const WORKSPACE: &str = "/api/v1/namespaces/acme-app/workspaces/jira:PROJ-123";
 
 #[tokio::test]
-async fn assigned_issue_starts_its_workspace_with_a_trimmed_payload() {
+async fn issue_creates_its_workspace_with_a_trimmed_payload() {
     let (api, state) = upstream(created).await;
     let adapter = integration(&api.url, config(raw_config()));
     adapter
@@ -273,64 +264,74 @@ async fn assigned_issue_starts_its_workspace_with_a_trimmed_payload() {
 }
 
 #[tokio::test]
-async fn start_label_starts_and_other_new_issues_are_ignored() {
+async fn issues_create_workspaces_regardless_of_assignee_or_labels() {
     let mut raw = raw_config();
-    raw["start"] = json!({"label": "agent"});
+    raw["instructions"] = json!("global");
+    raw["projects"][0]["instructions"] = json!("project instructions");
     let (api, state) = upstream(created).await;
     let adapter = integration(&api.url, config(raw));
-    adapter
-        .deliver("d-1", &issue("jira:issue_created", Some(AGENT), &["other"]))
-        .await
-        .unwrap();
-    assert!(
-        state.calls.lock().unwrap().is_empty(),
-        "assignee start is off"
-    );
-    adapter
-        .deliver("d-2", &issue("jira:issue_created", None, &["agent"]))
-        .await
-        .unwrap();
-    assert_eq!(state.calls.lock().unwrap().len(), 2);
+    for (assignee, labels) in [
+        (None, vec![]),
+        (Some("human"), vec![]),
+        (Some(AGENT), vec!["other"]),
+    ] {
+        adapter
+            .deliver("d-1", &issue("jira:issue_created", assignee, &labels))
+            .await
+            .unwrap();
+    }
+    let calls = state.calls.lock().unwrap();
+    assert_eq!(calls.len(), 6);
+    for pair in calls.as_chunks::<2>().0 {
+        assert_eq!(pair[0].path, WORKSPACE);
+        assert_eq!(
+            pair[0].body,
+            json!({"instructions": "project instructions"})
+        );
+        assert_eq!(pair[1].path, format!("{WORKSPACE}/messages"));
+    }
 }
 
 #[tokio::test]
-async fn updates_start_when_they_meet_the_rule_and_otherwise_only_reach_existing_workspaces() {
-    // Assigned to the agent: create, then message.
+async fn relevant_updates_create_workspaces_without_assignment_or_labels() {
     let (api, state) = upstream(created).await;
-    integration(&api.url, config(raw_config()))
-        .deliver("d-1", &updated(Some(AGENT), &[], "assignee"))
-        .await
-        .unwrap();
-    {
-        let calls = state.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].path, WORKSPACE);
-        assert!(calls[1].path.ends_with("/messages"));
+    let adapter = integration(&api.url, config(raw_config()));
+    for field in [
+        "assignee",
+        "labels",
+        "Status",
+        "resolution",
+        "summary",
+        "description",
+    ] {
+        adapter
+            .deliver("d-1", &updated(None, &[], field))
+            .await
+            .unwrap();
     }
-    // Not started: message only, and a missing workspace is not an error.
-    let (api, state) = upstream(|_| (StatusCode::NOT_FOUND, json!({}))).await;
-    integration(&api.url, config(raw_config()))
-        .deliver("d-2", &updated(Some("human"), &[], "description"))
-        .await
-        .unwrap();
     let calls = state.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].path, format!("{WORKSPACE}/messages"));
-    assert_eq!(calls[0].body["idempotencyKey"], "d-2");
-    let text = calls[0].body["text"].as_str().unwrap();
+    assert_eq!(calls.len(), 12);
+    for pair in calls.as_chunks::<2>().0 {
+        assert_eq!(pair[0].path, WORKSPACE);
+        assert_eq!(pair[1].path, format!("{WORKSPACE}/messages"));
+        assert_eq!(pair[1].body["idempotencyKey"], "d-1");
+    }
+    let text = calls.last().unwrap().body["text"].as_str().unwrap();
     assert!(text.contains("\"changes\":[{\"field\":\"description\",\"from\":\"a\",\"to\":\"b\"}]"));
 }
 
 #[tokio::test]
-async fn comments_reach_the_workspace_but_noise_and_own_events_are_ignored() {
+async fn comments_create_workspaces_but_noise_and_own_events_are_ignored() {
     let (api, state) = upstream(created).await;
     let adapter = integration(&api.url, config(raw_config()));
-    let mut comment = issue("comment_created", Some(AGENT), &[]);
+    let mut comment = issue("comment_created", None, &[]);
     comment["comment"] = json!({"author": {"accountId": "human", "displayName": "Ada"}, "body": "Use the new endpoint."});
     adapter.deliver("d-1", &comment).await.unwrap();
     {
         let calls = state.calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].path, WORKSPACE);
+        assert_eq!(calls[1].path, format!("{WORKSPACE}/messages"));
         assert!(calls[1].body["text"]
             .as_str()
             .unwrap()
@@ -340,14 +341,23 @@ async fn comments_reach_the_workspace_but_noise_and_own_events_are_ignored() {
     own_comment["comment"]["author"]["accountId"] = json!(AGENT);
     let mut own_update = updated(Some(AGENT), &[], "status");
     own_update["user"]["accountId"] = json!(AGENT);
+    let mut own_issue = issue("jira:issue_created", None, &[]);
+    own_issue["user"]["accountId"] = json!(AGENT);
     let mut other_project = issue("jira:issue_created", Some(AGENT), &[]);
     other_project["issue"]["key"] = json!("OTHER-1");
     for payload in [
         own_comment,
         own_update,
+        own_issue,
         other_project,
         updated(Some(AGENT), &[], "Rank"),
         updated(Some(AGENT), &[], "Sprint"),
+        issue("jira:issue_updated", None, &[]),
+        {
+            let mut payload = updated(None, &[], "summary");
+            payload["changelog"]["items"] = json!([]);
+            payload
+        },
         issue("jira:issue_deleted", Some(AGENT), &[]),
         issue("comment_updated", Some(AGENT), &[]),
         json!({"webhookEvent": "jira:issue_created"}),
@@ -356,6 +366,32 @@ async fn comments_reach_the_workspace_but_noise_and_own_events_are_ignored() {
         adapter.deliver("ignored", &payload).await.unwrap();
     }
     assert_eq!(state.calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn existing_workspaces_deliver_or_drop_terminated_messages_but_missing_is_an_error() {
+    for status in [
+        StatusCode::CREATED,
+        StatusCode::CONFLICT,
+        StatusCode::NOT_FOUND,
+    ] {
+        let (api, state) = upstream(move |call| {
+            if call.path.ends_with("/messages") {
+                (status, json!({}))
+            } else {
+                (StatusCode::CONFLICT, json!({}))
+            }
+        })
+        .await;
+        let result = integration(&api.url, config(raw_config()))
+            .deliver("d-1", &updated(Some("human"), &[], "description"))
+            .await;
+        assert_eq!(result.is_ok(), status != StatusCode::NOT_FOUND);
+        let calls = state.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].path, WORKSPACE);
+        assert_eq!(calls[1].path, format!("{WORKSPACE}/messages"));
+    }
 }
 
 #[tokio::test]

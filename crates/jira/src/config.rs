@@ -15,33 +15,10 @@ pub struct Config {
     pub user: String,
     pub token: Secret,
     pub webhook_secret: Secret,
-    /// When an issue starts its workspace; defaults to `{"assignee": true}`.
-    #[serde(default)]
-    pub start: Option<Start>,
     /// Workspace instructions for projects without their own; defaults to [`DEFAULT_INSTRUCTIONS`].
     #[serde(default)]
     pub instructions: Option<String>,
     pub projects: Vec<Project>,
-}
-
-#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Start {
-    /// Start when the issue is assigned to the integration user.
-    #[serde(default)]
-    pub assignee: bool,
-    /// Start when the issue has this label.
-    #[serde(default)]
-    pub label: Option<String>,
-}
-
-impl Default for Start {
-    fn default() -> Self {
-        Self {
-            assignee: true,
-            label: None,
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -65,8 +42,6 @@ pub struct Project {
     pub namespace: String,
     #[serde(default)]
     instructions: Option<String>,
-    #[serde(default)]
-    start: Option<Start>,
 }
 
 impl Project {
@@ -76,14 +51,6 @@ impl Project {
             .as_deref()
             .or(global)
             .unwrap_or(DEFAULT_INSTRUCTIONS)
-    }
-
-    /// The project's start rule, else the global one, else assignee only.
-    pub fn start(&self, global: Option<&Start>) -> Start {
-        self.start
-            .clone()
-            .or_else(|| global.cloned())
-            .unwrap_or_default()
     }
 }
 
@@ -156,21 +123,6 @@ impl Config {
             {
                 return Err(Error::Config(format!(
                     "invalid namespace for {}",
-                    project.project
-                )));
-            }
-            let start = project.start(config.start.as_ref());
-            if let Some(label) = &start.label {
-                if label.is_empty() || label.len() > 255 || label.chars().any(char::is_whitespace) {
-                    return Err(Error::Config(format!(
-                        "invalid start label for {}",
-                        project.project
-                    )));
-                }
-            }
-            if !start.assignee && start.label.is_none() {
-                return Err(Error::Config(format!(
-                    "start for {} needs assignee or label, or no issue would ever start",
                     project.project
                 )));
             }

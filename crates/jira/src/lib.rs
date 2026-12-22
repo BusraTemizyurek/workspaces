@@ -60,8 +60,7 @@ impl IntoResponse for Error {
 
 pub struct Integration {
     pub config: config::Config,
-    /// The integration user's Jira account id: its own events are ignored, and
-    /// assigning an issue to it starts the issue.
+    /// The integration user's Jira account id: its own events are ignored.
     pub account_id: String,
     pub workspaces: Workspaces,
     pub webhook_secret: String,
@@ -134,10 +133,9 @@ impl Integration {
         if routing::actor(event, payload) == Some(self.account_id.as_str()) {
             return Ok(());
         }
-        let start = project.start(self.config.start.as_ref());
-        let Some(start) = routing::route(event, payload, &start, &self.account_id) else {
+        if !routing::route(event, payload) {
             return Ok(());
-        };
+        }
         let text = format!(
             "Jira event: {event}\nIssue: {key} (https://{site}/browse/{key})\nWork on and push $WORKSPACE_BRANCH (or a branch suffixed with /<suffix>) in each repository you change; use that head branch when opening PRs so later events return to this workspace. Report progress and questions on the Jira issue.\n\n{}",
             serde_json::to_string(&routing::summary(event, payload))
@@ -151,7 +149,7 @@ impl Integration {
             .deliver(
                 &project.namespace,
                 &format!("jira:{key}"),
-                start.then(|| project.instructions(self.config.instructions.as_deref())),
+                project.instructions(self.config.instructions.as_deref()),
                 delivery,
                 &text,
             )

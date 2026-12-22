@@ -25,10 +25,9 @@ deliveries durably; it runs separately from the service.
 ### Jira integration
 
 The standalone [Jira webhook adapter](crates/jira/README.md) starts a workspace
-for each Jira Cloud issue assigned to the agent's user or given a start label,
-and forwards its updates and comments through the public Workspaces API. Pull
-requests on the issue's `ws/jira/...` branch reach the same workspace through
-the GitHub adapter.
+for every routed Jira Cloud issue or comment event through the public
+Workspaces API. Pull requests on the issue's `ws/jira/...` branch reach the same
+workspace through the GitHub adapter.
 
 ### Run the server with Docker boxes
 

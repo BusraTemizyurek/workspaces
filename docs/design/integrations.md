@@ -42,10 +42,10 @@ webhook → integration (verify signature, filter, compute key)
 | terminated | drop (`409`) | drop |
 | exists | message | terminate |
 
-Every routed GitHub event creates the workspace if missing, then delivers. A
-`ws/*` head ref routes PR events to the workspace the branch encodes; any other
-PR gets its own workspace `gh:<owner/repo>:pr:<number>`. Events sent by the
-App's own bot are ignored.
+Every routed GitHub or Jira event creates the workspace if missing, then
+delivers. A `ws/*` head ref routes PR events to the workspace the branch
+encodes; any other PR gets its own workspace `gh:<owner/repo>:pr:<number>`.
+Events sent by the App's own bot are ignored.
 
 A message is queued; Workspaces resumes the box if needed and runs the turn.
 The webhook delivery id is the message `idempotencyKey`, so redeliveries are
@@ -54,7 +54,7 @@ no-ops.
 ## Starting
 
 - **GitHub**: every routed issue or PR event starts its workspace.
-- **Jira**: assigned to the integration user, or the start label.
+- **Jira**: every routed issue or comment event starts its workspace.
 - **MCP**: every call creates.
 
 ## Events
@@ -118,11 +118,10 @@ Secrets are env references.
   "site": "acme.atlassian.net", "user": "agent@acme.com",
   "token": { "env": "JIRA_TOKEN" },
   "webhookSecret": { "env": "JIRA_WEBHOOK_SECRET" },
-  "start": { "assignee": true, "label": "agent" },
   "projects": [{ "project": "PROJ", "namespace": "acme-app" }]
 }
 ```
 
-A repo or project entry can override `instructions` (and, for Jira, `start`). `instructions`
+A repo or project entry can override `instructions`. `instructions`
 (default `"Use the playbook skill."`) is sent as the workspace's
 `instructions` when the integration creates it.
