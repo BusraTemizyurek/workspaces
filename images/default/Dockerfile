@@ -4,18 +4,21 @@
 # Node stays: Copilot CLI runs on it.
 FROM node:24-slim
 
-ARG GH_VERSION=2.107.0
+ARG GH_VERSION=2.108.0
+ARG TARGETARCH
 
-# git and GitHub CLI from GitHub's official apt repo (pinned). No Azure CLI:
-# extend this image if a workload needs it (see README).
+# git, and the GitHub CLI's pinned release package, checked against the
+# release's checksums. Release assets stay published; cli.github.com's apt repo
+# keeps only the latest version, which broke the pin on every gh release.
+# No Azure CLI: extend this image if a workload needs it (see README).
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git ca-certificates curl \
-  && mkdir -p -m 755 /etc/apt/keyrings \
-  && curl -fsSL -o /etc/apt/keyrings/githubcli-archive-keyring.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-  && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
-  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
-  && apt-get update \
-  && apt-get install -y --no-install-recommends "gh=$GH_VERSION" \
+  && cd /tmp \
+  && deb="gh_${GH_VERSION}_linux_${TARGETARCH}.deb" \
+  && curl -fsSLO "https://github.com/cli/cli/releases/download/v${GH_VERSION}/$deb" \
+  && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_checksums.txt" | grep " $deb\$" | sha256sum -c - \
+  && apt-get install -y --no-install-recommends "./$deb" \
+  && rm "$deb" \
   && apt-get purge -y --auto-remove curl \
   && rm -rf /var/lib/apt/lists/*
 
