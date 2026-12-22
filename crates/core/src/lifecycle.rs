@@ -60,6 +60,7 @@ pub(crate) async fn touch(
         }
         let at = iso(now());
         let mut next = current.value.clone();
+        next.finish = None;
         next.expires_at = expires_at(&at, &next.ttl);
         next.last_active_at = at;
         if store.update_workspace(ns, &next, &current.etag).await? {

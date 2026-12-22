@@ -36,6 +36,16 @@ Its hashed marker and the message are created atomically in that message
 partition; retries return the original message with its current status.
 Markers survive process restarts and are removed with messages at retention.
 
+`messages.finish_capability` mints an opaque one-hour capability restricted to
+requesting graceful finish of one running workspace/turn. Only its hash is
+persisted. `request_finish` accepts only that capability (not box auth), arms
+expiry and never tears down a running turn. Requests and revocation serialize
+with workspace etag CAS; revocation precedes saving the result. The expiry
+sweep requires a saved successful result and no pending work. Failed/lost
+results cancel the request. New messages clear it durably even if that later
+message finishes or is cancelled before the current turn ends. The ordinary
+`MessageResult` remains `{answer}` or `{error}`. See the internal design.
+
 The session log holds the box's redacted `events.jsonl` lines (`redact.rs`) in the `ws-store` `TranscriptStore` passed to `Store::new(backend, transcripts)` (`Store::memory()` for both in memory); appends are contiguous runs. `workspaces.migrateSessions` (run by the server at startup) moves logs older versions kept in the backend (partition `session/<namespace>/<key>`) there once. Claiming a message appends a `workspaces.turn` marker; the same type from the box is dropped. `messages.session` reads pages by line offset.
 
 `core.lifecycle` hibernates and resumes workspaces (`ready → hibernating → hibernated → resuming → ready`), one etag CAS per step, persisting the new box ref. `hibernate` is a `Conflict` while a message is queued or running, or when the box runtime's `capabilities.snapshot` is `"none"` (the reaper also skips idle hibernate for those); posting a message to a hibernated workspace wakes it in the background; `settle()` waits for transitions in flight (tests). `core.reaper.sweep` also hibernates ready workspaces idle past the namespace's `idleTimeout` (default `PT15M`, `null` = never), resumes hibernated ones with queued messages and retries transitions stuck for `stuckAfterMs` (default 5 min).

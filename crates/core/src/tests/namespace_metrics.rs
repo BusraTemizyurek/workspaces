@@ -25,6 +25,7 @@ fn norm(v: &Value) -> Value {
 
 fn workspace(key: &str, state: WorkspaceState) -> StoredWorkspace {
     StoredWorkspace {
+        finish: None,
         key: key.into(),
         state,
         image: "img".into(),

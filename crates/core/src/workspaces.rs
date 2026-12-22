@@ -382,6 +382,33 @@ impl Workspaces {
             return Ok(Claim::Gone);
         }
         if !force {
+            if let Some(cap) = w
+                .finish
+                .as_ref()
+                .filter(|cap| cap.requested && w.state != WorkspaceState::Terminating)
+            {
+                let message = self
+                    .d()
+                    .store
+                    .get_message(ns, &w.key, &cap.message_id)
+                    .await?;
+                match message.map(|m| m.value.status) {
+                    Some(crate::types::MessageStatus::Done) => {}
+                    Some(crate::types::MessageStatus::Running) => return Ok(Claim::Busy),
+                    _ => {
+                        // Failed/lost/cancelled turns must not retire a box.
+                        // CAS against this snapshot so new work cannot be lost.
+                        let mut next = w.clone();
+                        next.finish = None;
+                        next.expires_at = expires_at(at, &next.ttl);
+                        self.d()
+                            .store
+                            .update_workspace(ns, &next, &current.etag)
+                            .await?;
+                        return Ok(Claim::Busy);
+                    }
+                }
+            }
             let stuck = w.state == WorkspaceState::Terminating
                 && parse_f(w.state_since.as_deref().unwrap_or(&w.last_active_at))
                     + STUCK_TERMINATE_MS
@@ -503,6 +530,7 @@ impl Workspaces {
                 message: format!("Box could not be created: {e}"),
             })?;
         let stored = StoredWorkspace {
+            finish: None,
             key: key.into(),
             state: WorkspaceState::Ready,
             image: settings.image.clone(),

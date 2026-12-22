@@ -561,6 +561,74 @@ async fn hands_the_agent_token_to_a_running_message_only() {
 }
 
 #[tokio::test]
+async fn finish_capability_only_authorizes_its_own_running_turn_finish() {
+    let s = setup().await;
+    post(
+        &s.app,
+        "/api/v1/namespaces/default/workspaces/w/messages",
+        Some(json!({"text":"one"})),
+    )
+    .await;
+    let id = s.agent("GET", "/messages/next", None).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mint = format!("/messages/{id}/finish-capability");
+    let finish = format!("/messages/{id}/finish");
+    assert_eq!(s.agent_as("POST", &mint, None, "wrong").await.status, 401);
+    let grant = s.agent("POST", &mint, None).await;
+    assert_eq!(grant.status, 200);
+    assert_eq!(grant.headers["cache-control"], "no-store");
+    let value = grant.json();
+    let token = value["token"].as_str().unwrap();
+    assert_ne!(token, s.tokens["default/w"]);
+    assert!(value["expiresAt"].is_string());
+    for (method, path, body) in [
+        ("GET", "/messages/next".to_string(), None),
+        ("POST", mint, None),
+        ("POST", format!("/messages/{id}/heartbeat"), None),
+        (
+            "POST",
+            format!("/messages/{id}/result"),
+            Some(json!({"answer":"forged"})),
+        ),
+        ("POST", "/events".into(), Some(json!({"lines":[]}))),
+        ("POST", "/token".into(), None),
+        ("POST", "/messages/other/finish".into(), None),
+    ] {
+        assert_eq!(
+            s.agent_as(method, &path, body, token).await.status,
+            401,
+            "{path}"
+        );
+    }
+    let other = format!("/internal/v1/namespaces/default/workspaces/other/messages/{id}/finish");
+    assert_eq!(
+        send(&s.internal, "POST", &other, None, Some(token))
+            .await
+            .status,
+        401
+    );
+    // A full box token is deliberately not a finish capability.
+    assert_eq!(s.agent("POST", &finish, None).await.status, 401);
+    assert_eq!(s.agent_as("POST", &finish, None, token).await.status, 202);
+    assert_eq!(s.agent_as("POST", &finish, None, token).await.status, 202);
+    s.agent(
+        "POST",
+        &format!("/messages/{id}/result"),
+        Some(json!({"answer":"saved"})),
+    )
+    .await;
+    assert_eq!(s.agent_as("POST", &finish, None, token).await.status, 401);
+    assert_eq!(
+        s.agent("POST", &format!("/messages/{id}/finish-capability"), None)
+            .await
+            .status,
+        409
+    );
+}
+
+#[tokio::test]
 async fn agent_token_404s_without_one() {
     let s = setup().await;
     let res = s.agent("GET", "/messages/m1/agent-token", None).await;
@@ -769,14 +837,16 @@ async fn validates_agent_bodies() {
         )
         .await;
     assert_eq!((ok.status, ok.body.as_str()), (200, r#"{"accepted":1}"#));
-    let bad = s
-        .agent(
-            "POST",
-            "/messages/x/result",
-            Some(json!({"answer": "a", "extra": 1})),
-        )
-        .await;
-    assert_eq!(bad.status, 400);
+    for field in ["extra", "done"] {
+        let bad = s
+            .agent(
+                "POST",
+                "/messages/x/result",
+                Some(json!({"answer": "a", (field): true})),
+            )
+            .await;
+        assert_eq!(bad.status, 400);
+    }
 }
 
 #[tokio::test]

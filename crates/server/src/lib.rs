@@ -792,6 +792,42 @@ async fn hold(
     }
 }
 
+async fn finish_capability(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path((ns, key, id)): NsKeyId,
+) -> Response {
+    if let Err(r) = authorize(&s, &h, &ns, &key).await {
+        return r;
+    }
+    let mut res = reply(
+        200,
+        s.core
+            .messages
+            .finish_capability(&ctx_of(&h), &ns, &key, &id)
+            .await,
+    );
+    res.headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-store"));
+    res
+}
+
+async fn request_finish(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path((ns, key, id)): NsKeyId,
+) -> Response {
+    match s
+        .core
+        .messages
+        .request_finish(&ctx_of(&h), &ns, &key, &id, bearer(&h))
+        .await
+    {
+        Ok(()) => empty(202),
+        Err(e) => core_error(&e),
+    }
+}
+
 /// The agent host API, under `/internal/v1`.
 pub fn internal_routes() -> Router<AppState> {
     let ws = "/internal/v1/namespaces/{ns}/workspaces/{key}";
@@ -808,6 +844,14 @@ pub fn internal_routes() -> Router<AppState> {
             get(agent_token),
         )
         .route(&format!("{ws}/messages/{{id}}/result"), post(complete))
+        .route(
+            &format!("{ws}/messages/{{id}}/finish-capability"),
+            post(finish_capability),
+        )
+        .route(
+            &format!("{ws}/messages/{{id}}/finish"),
+            post(request_finish),
+        )
         .route(&format!("{ws}/token"), post(rotate_token))
         .route(&format!("{ws}/init"), get(init_claim))
         .route(&format!("{ws}/init/output"), post(init_output))

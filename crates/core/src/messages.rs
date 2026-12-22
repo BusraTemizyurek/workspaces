@@ -87,6 +87,137 @@ pub struct MessagesDeps {
 pub struct Messages(Arc<MessagesDeps>);
 
 impl Messages {
+    /// Minted only through the box-authenticated route. Reissuing rotates the
+    /// capability; only its hash is persisted, as with box tokens.
+    pub async fn finish_capability(
+        &self,
+        _ctx: &Ctx,
+        ns: &str,
+        key: &str,
+        id: &str,
+    ) -> CoreResult<crate::types::FinishGrant> {
+        loop {
+            let Some(w) = self.store().get_workspace(ns, key).await? else {
+                return err(ErrorKind::NotFound, "Workspace not found");
+            };
+            let m = self.store().get_message(ns, key, id).await?;
+            if w.value.state.is_ended()
+                || w.value
+                    .finish
+                    .as_ref()
+                    .is_some_and(|cap| cap.message_id == id && cap.closed)
+                || !m.is_some_and(|m| m.value.status == MessageStatus::Running)
+            {
+                return err(ErrorKind::Conflict, "Turn is not running");
+            }
+            let (token, token_hash) = new_box_token();
+            let expires_at = iso((self.0.now)() + 3_600_000);
+            let mut next = w.value;
+            next.finish = Some(crate::types::FinishCapability {
+                message_id: id.into(),
+                token_hash,
+                expires_at: expires_at.clone(),
+                requested: false,
+                closed: false,
+            });
+            if self.store().update_workspace(ns, &next, &w.etag).await? {
+                return Ok(crate::types::FinishGrant { token, expires_at });
+            }
+        }
+    }
+
+    /// This capability authorizes no operation except requesting completion of
+    /// its own running turn. Expiry is armed now, but the sweeper checks the
+    /// persisted result before it can destroy anything.
+    pub async fn request_finish(
+        &self,
+        _ctx: &Ctx,
+        ns: &str,
+        key: &str,
+        id: &str,
+        token: Option<&str>,
+    ) -> CoreResult<()> {
+        loop {
+            let Some(w) = self.store().get_workspace(ns, key).await? else {
+                return err(ErrorKind::Unauthorized, "Invalid finish capability");
+            };
+            let Some(cap) = w.value.finish.as_ref().filter(|cap| {
+                cap.message_id == id
+                    && parse_f(&cap.expires_at) > (self.0.now)() as f64
+                    && token.is_some_and(|t| token_matches(t, &cap.token_hash))
+                    && !w.value.state.is_ended()
+                    && !cap.closed
+            }) else {
+                return err(ErrorKind::Unauthorized, "Invalid finish capability");
+            };
+            let all = self.store().list_messages(ns, key).await?;
+            if !all
+                .iter()
+                .any(|m| m.value.id == id && m.value.status == MessageStatus::Running)
+                || all
+                    .iter()
+                    .any(|m| m.value.id != id && !m.value.status.is_finished())
+            {
+                return err(ErrorKind::Conflict, "Turn ended or new work is pending");
+            }
+            if cap.requested {
+                return Ok(());
+            }
+            let mut next = w.value;
+            next.finish.as_mut().unwrap().requested = true;
+            next.expires_at = self.now_iso();
+            if self.store().update_workspace(ns, &next, &w.etag).await? {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn touch_result(&self, ns: &str, key: &str, m: &Message) -> CoreResult<()> {
+        loop {
+            let Some(w) = self.store().get_workspace(ns, key).await? else {
+                return Ok(());
+            };
+            if w.value.state.is_ended() {
+                return Ok(());
+            }
+            let mut next = w.value;
+            let requested = next.finish.as_ref().is_some_and(|cap| {
+                cap.message_id == m.id && cap.requested && m.status == MessageStatus::Done
+            });
+            next.last_active_at = self.now_iso();
+            if !requested {
+                next.finish = None;
+                next.expires_at = crate::lifecycle::expires_at(&next.last_active_at, &next.ttl);
+            }
+            if self.store().update_workspace(ns, &next, &w.etag).await? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Serialize capability revocation with requests before publishing a result.
+    /// The message and workspace live in different store partitions.
+    async fn close_finish(&self, ns: &str, key: &str, id: &str) -> CoreResult<()> {
+        loop {
+            let Some(w) = self.store().get_workspace(ns, key).await? else {
+                return Ok(());
+            };
+            if !w
+                .value
+                .finish
+                .as_ref()
+                .is_some_and(|cap| cap.message_id == id && !cap.closed)
+            {
+                return Ok(());
+            }
+            let mut next = w.value;
+            next.finish.as_mut().unwrap().closed = true;
+            if self.store().update_workspace(ns, &next, &w.etag).await? {
+                return Ok(());
+            }
+        }
+    }
+
     pub fn new(d: MessagesDeps) -> Self {
         Messages(Arc::new(d))
     }
@@ -191,6 +322,7 @@ impl Messages {
         key: &str,
         mut m: Message,
     ) -> CoreResult<(Message, Vec<SessionEvent>)> {
+        self.close_finish(ns, key, &m.id).await?;
         let events = self.events_of(ns, key, &m).await?;
         m.timings = Some(timings_of(&m));
         if let Some(mut u) = build_usage(&events) {
@@ -794,7 +926,7 @@ impl Messages {
                 format!("Message '{id}' was modified concurrently"),
             );
         }
-        touch(self.store(), &self.0.now, ns, key).await?;
+        self.touch_result(ns, key, &m).await?;
         self.finished(ns, key, &m, &events);
         Ok(m.wire())
     }

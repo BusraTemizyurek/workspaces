@@ -26,6 +26,13 @@ const STATE_DIR: &str = "/var/lib/workspaces";
 
 #[tokio::main]
 async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        if let Err(e) = ws_agent_host::mcp::stdio().await {
+            eprintln!("agent-host mcp: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // The env is loaded, so the file only leaks the token (e.g. into a snapshot).
     let env_file = std::env::var("WORKSPACES_ENV_FILE").unwrap_or_else(|_| ENV_FILE.into());
     match std::fs::remove_file(&env_file) {

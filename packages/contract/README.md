@@ -9,6 +9,9 @@ unchanged. See `docs/design/workspaces-api.md` for live-pagination semantics.
 
 ## OpenAPI
 
+`FinishGrant` describes the internal graceful-finish capability response.
+`MessageResult` is unchanged: only `{answer}` or `{error}`, with no completion flag.
+
 `src/openapi.ts` lists every public `/api/v1` route (method, path, query, body, response, problem+json statuses) and builds an OpenAPI 3.1 document from it with zod's `z.toJSONSchema`. `pnpm build` writes it to `openapi.json`, which is committed because the Rust server embeds it. `pnpm check:openapi` fails if the file is stale or not valid OpenAPI 3.1 (CI runs it). The internal agent host API is not included.
 
 ## Boundaries

@@ -30,6 +30,7 @@ struct Service {
     script: Mutex<VecDeque<Reply>>,
     github_tokens: Mutex<VecDeque<String>>,
     agent_token: Option<fn() -> Response>,
+    finish_capability: Option<fn() -> Response>,
 }
 
 impl Service {
@@ -54,12 +55,14 @@ async fn fake_service(
     script: Vec<Reply>,
     github_tokens: &[&str],
     agent_token: Option<fn() -> Response>,
+    finish_capability: Option<fn() -> Response>,
 ) -> (Arc<Service>, String) {
     let svc = Arc::new(Service {
         calls: Mutex::new(vec![]),
         script: Mutex::new(script.into()),
         github_tokens: Mutex::new(github_tokens.iter().map(|s| s.to_string()).collect()),
         agent_token,
+        finish_capability,
     });
     let state = svc.clone();
     let app = axum::Router::new().fallback(
@@ -67,6 +70,12 @@ async fn fake_service(
             let svc = state.clone();
             async move {
                 let url = uri.to_string();
+                if url.ends_with("/finish-capability") {
+                    if let Some(reply) = svc.finish_capability {
+                        return reply();
+                    }
+                    return ok(json!({"token": "finish-only", "expiresAt": "2026-01-01T01:00:00Z"}))();
+                }
                 // Token fetches are answered from `github_tokens` and not recorded.
                 if url.ends_with("/github-token") {
                     let mut tokens = svc.github_tokens.lock().unwrap();
@@ -145,6 +154,20 @@ struct Setup {
     home: PathBuf,
 }
 
+fn mcp_arg(s: &Setup, id: &str, copilot: bool) -> String {
+    let exe = std::env::current_exe().unwrap();
+    let endpoint = format!("{}/messages/{id}/finish", s.host.0.base);
+    let config = crate::mcp::config(&exe.to_string_lossy(), &endpoint, "finish-only", copilot);
+    format!(
+        "{} {config}",
+        if copilot {
+            "--additional-mcp-config"
+        } else {
+            "--mcp-config"
+        }
+    )
+}
+
 #[derive(Default)]
 struct Extra {
     path: Option<PathBuf>,
@@ -158,13 +181,20 @@ struct Extra {
     passwd_file: Option<PathBuf>,
     /// The reply to `GET …/agent-token`; 404 without one.
     agent_token: Option<fn() -> Response>,
+    finish_capability: Option<fn() -> Response>,
     /// The box's own Claude token.
     claude_token: Option<&'static str>,
     workspace: Option<&'static str>,
 }
 
 async fn setup(name: &str, script: Vec<Reply>, agent_cmd: Option<&str>, extra: Extra) -> Setup {
-    let (svc, url) = fake_service(script, &extra.github_tokens, extra.agent_token).await;
+    let (svc, url) = fake_service(
+        script,
+        &extra.github_tokens,
+        extra.agent_token,
+        extra.finish_capability,
+    )
+    .await;
     let home = scratch(name);
     let mut opts = HostOptions::new(
         url,
@@ -383,6 +413,52 @@ async fn ships_new_complete_session_log_lines_by_byte_offset() {
 }
 
 #[tokio::test]
+async fn capability_acquisition_failure_fails_the_turn_without_running_agent() {
+    let s = setup(
+        "finish-config-failure",
+        vec![message("turn-1", "hi"), ok(json!({}))],
+        Some("echo should-not-run"),
+        Extra {
+            finish_capability: Some(|| StatusCode::SERVICE_UNAVAILABLE.into_response()),
+            ..Default::default()
+        },
+    )
+    .await;
+    s.host.step().await;
+    let result = s.svc.result();
+    assert!(result.get("answer").is_none());
+    assert!(result["error"]
+        .as_str()
+        .unwrap()
+        .contains("finish capability"));
+}
+
+#[tokio::test]
+async fn supplies_only_turn_scoped_finish_configuration_to_custom_agent() {
+    let s = setup(
+        "finish-config",
+        vec![message("turn-1", "hi"), ok(json!({}))],
+        Some("printf '%s' \"$WORKSPACES_MCP_CONFIG\""),
+        Extra::default(),
+    )
+    .await;
+    s.host.step().await;
+    let config: Value = serde_json::from_str(s.svc.result()["answer"].as_str().unwrap()).unwrap();
+    let server = &config["mcpServers"]["workspaces"];
+    assert_eq!(server["args"], json!(["mcp"]));
+    assert_eq!(server["type"], "stdio");
+    assert_eq!(server["tools"], json!(["finish_workspace"]));
+    assert_eq!(server["env"]["WORKSPACES_FINISH_CAPABILITY"], "finish-only");
+    assert_eq!(server["env"].as_object().unwrap().len(), 2);
+    assert_eq!(
+        server["env"]["WORKSPACES_FINISH_URL"],
+        format!("{}/messages/turn-1/finish", s.host.0.base)
+    );
+    assert!(!config.to_string().contains("\"tok\""));
+    assert!(s.svc.result().get("done").is_none());
+}
+
+#[tokio::test]
 async fn starts_the_copilot_session_on_the_first_turn_and_resumes_it_later() {
     // A stand-in `copilot` that prints its arguments.
     let bin = scratch("copilot-bin");
@@ -414,11 +490,14 @@ async fn starts_the_copilot_session_on_the_first_turn_and_resumes_it_later() {
     let id = session_id_for("ns/k1");
     assert_eq!(
         s.svc.body(1)["answer"],
-        format!("-p rules\n\none --allow-all --no-ask-user --no-auto-update --silent --session-id {id}\n")
+        format!("-p rules\n\none --allow-all --no-ask-user --no-auto-update --silent {} --session-id {id}\n", mcp_arg(&s, "m1", true))
     );
     assert_eq!(
         s.svc.body(3)["answer"],
-        format!("-p two --allow-all --no-ask-user --no-auto-update --silent --resume={id}\n")
+        format!(
+            "-p two --allow-all --no-ask-user --no-auto-update --silent {} --resume={id}\n",
+            mcp_arg(&s, "m2", true)
+        )
     );
     let marker = s.home.join("workspaces-session-started");
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), id);
@@ -427,7 +506,7 @@ async fn starts_the_copilot_session_on_the_first_turn_and_resumes_it_later() {
     s.host.step().await;
     assert_eq!(
         s.svc.body(5)["answer"],
-        format!("-p rules\n\nthree --allow-all --no-ask-user --no-auto-update --silent --session-id {id}\n")
+        format!("-p rules\n\nthree --allow-all --no-ask-user --no-auto-update --silent {} --session-id {id}\n", mcp_arg(&s, "m3", true))
     );
 }
 
@@ -957,11 +1036,13 @@ echo '{"type":"user"}' >> "$CLAUDE_CONFIG_DIR/projects/-work/$last.jsonl""#,
         answers,
         [
             format!(
-                "-p rules\n\none --dangerously-skip-permissions --session-id {id} config={}\n",
+                "-p rules\n\none --dangerously-skip-permissions {} --session-id {id} config={}\n",
+                mcp_arg(&s, "m1", false),
                 config.display()
             ),
             format!(
-                "-p two --dangerously-skip-permissions --resume {id} config={}\n",
+                "-p two --dangerously-skip-permissions {} --resume {id} config={}\n",
+                mcp_arg(&s, "m2", false),
                 config.display()
             ),
         ]
@@ -998,7 +1079,10 @@ async fn resumes_a_claude_session_the_cli_saved_even_if_its_first_turn_failed() 
     s.host.step().await;
     assert_eq!(
         s.svc.result()["answer"],
-        format!("-p one --dangerously-skip-permissions --resume {id}\n")
+        format!(
+            "-p one --dangerously-skip-permissions {} --resume {id}\n",
+            mcp_arg(&s, "m1", false)
+        )
     );
 }
 

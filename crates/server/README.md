@@ -19,6 +19,12 @@ Run with `pnpm server` (`cargo run -p ws-server --bin workspaces-server`). The r
 
 ## Config
 
+The internal API also provides `POST …/messages/{id}/finish-capability`
+(box-token auth, `no-store`) and `POST …/messages/{id}/finish` (only the
+turn-scoped capability, never the box token). The latter returns `202` without
+destroying the box; core and the normal expiry sweep decide when it is safe.
+These routes have no request body. See `docs/design/workspaces-internal.md`.
+
 - `WORKSPACES_PORT` (8080), `WORKSPACES_HOST` (127.0.0.1).
 - `WORKSPACES_AUTH`: `none` (default) or `oidc`, see `docs/design/auth.md`. `none` leaves the API open and logs a warning when `WORKSPACES_HOST` is not loopback.
   - `oidc`: every `/api/v1` route except `openapi.json` and `docs` needs `Authorization: Bearer <jwt>` from `WORKSPACES_OIDC_ISSUER` (must equal the tokens' `iss`, e.g. `https://login.microsoftonline.com/<tenant>/v2.0`), with an `aud` in `WORKSPACES_OIDC_AUDIENCE` (comma-separated). Keys come from the issuer's `/.well-known/openid-configuration` `jwks_uri`, fetched on first use, cached, and refetched on an unknown `kid` (at most every 30s). RS/PS 256-512 and ES256 signatures; `exp`/`nbf` get 60s leeway. Failures are `401` problem+json with `WWW-Authenticate: Bearer`. The caller (`sub`, `oid`, `name`) goes into `Ctx` for audit only. `/internal` keeps box tokens; health and the web UI assets stay public. Without web sign-in (below) the web UI can't call the API in this mode.

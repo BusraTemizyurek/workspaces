@@ -103,6 +103,7 @@ Messages run while the workspace is `ready`. A failed box operation records an `
 - **Resume.** Posting a message to a hibernated workspace queues it and resumes the box in the background. `POST …/resume` does it on demand. The agent's conversation and files survive the cycle.
 - **Expire.** A sweep every minute (`WORKSPACES_SWEEP_INTERVAL_MS`) terminates workspaces past `expiresAt`, skipping those with work in flight until a later pass. The same sweep removes terminated workspaces (record, messages and logs) once retention ends (`WORKSPACES_RETENTION_MS`, 30 days); that is the only way records are deleted.
 - **Terminate.** `DELETE …/{key}` cancels the running turn and queued messages (`cancelled`), destroys the box and its snapshots, and leaves the workspace `terminated` with its history readable. It can't be resumed; new messages and `create` on the same key get `409`. `503` if the box runtime is unavailable.
+- **Finish gracefully.** The agent's `finish_workspace` stdio MCP tool requests completion with a limited, one-hour current-turn capability, never the host's box token. The expiry sweep waits for the successful result and final events to be saved. Failure or new work cancels the request. GitHub closure events ask the agent to check all related PRs before finishing; they never create or force-terminate a workspace.
 
 Transitions stuck for 5 minutes are retried by the reaper, which runs every 30 seconds (`WORKSPACES_REAPER_INTERVAL_MS`).
 

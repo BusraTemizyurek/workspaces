@@ -291,6 +291,13 @@ export const MessageResult = z.union([
 ]);
 export type MessageResult = z.infer<typeof MessageResult>;
 
+/** Internal API: narrow, one-hour capability to request this turn's graceful finish. */
+export const FinishGrant = z.object({
+  token: z.string(),
+  expiresAt: z.string(),
+});
+export type FinishGrant = z.infer<typeof FinishGrant>;
+
 /** A short-lived GitHub App installation token for the running message. */
 export const GithubToken = z.object({
   token: z.string(),

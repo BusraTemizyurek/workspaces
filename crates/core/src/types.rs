@@ -125,6 +125,9 @@ pub struct WorkspaceSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredWorkspace {
+    /// Internal, turn-scoped graceful completion capability.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub finish: Option<FinishCapability>,
     pub key: String,
     pub state: WorkspaceState,
     pub image: String,
@@ -163,6 +166,24 @@ pub struct StoredWorkspace {
     /// Set at creation; immutable.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub instructions: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishCapability {
+    pub message_id: String,
+    pub token_hash: String,
+    pub expires_at: String,
+    pub requested: bool,
+    #[serde(default)]
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishGrant {
+    pub token: String,
+    pub expires_at: String,
 }
 
 impl StoredWorkspace {

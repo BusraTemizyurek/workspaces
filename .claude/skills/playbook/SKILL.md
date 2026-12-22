@@ -65,7 +65,7 @@ Skip events that need nothing.
 | `pull_request.synchronize` | Nothing unless asked. |
 | `pull_request_review.submitted`, `pull_request_review_comment.created` | Address each comment, push, reply in the thread, resolve threads you fixed. |
 | `workflow_run.completed` (failure) | Inspect failing logs (`gh run view <id> --log-failed`), fix, push. |
-| `pull_request.closed`, `issues.closed` | Stop; nothing to do. |
+| `pull_request.closed`, `issues.closed` | Check every PR of the work item, in every repository you opened one in (heads `$WORKSPACE_BRANCH` or `$WORKSPACE_BRANCH/<suffix>`). If any is open or cannot be checked, leave the workspace running. If all are merged or closed and no work remains, call the `finish_workspace` MCP tool and end the turn successfully. |
 
 Use `gh` to read issues, PRs, reviews and runs, and to reply.
 

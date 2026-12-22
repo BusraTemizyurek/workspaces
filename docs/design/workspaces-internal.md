@@ -188,6 +188,64 @@ conditional batch, so concurrent webhook deliveries cannot enqueue twice.
 Markers are hidden from message lists and removed with the workspace's
 messages at retention expiry.
 
+### Graceful completion from the agent
+
+The public `DELETE` remains forceful; agents do not use it to finish themselves.
+The host authenticates `POST messages/{id}/finish-capability` with its box token.
+Core requires a running turn and returns `{token, expiresAt}` (`no-store`).
+The random 32-byte capability has a one-hour absolute lifetime. Only its SHA-256
+hash, message id, expiry, requested and closed flags live in the internal
+workspace record (`finish`); none is returned on public workspace responses.
+Reissuing rotates the capability. There is no signing key or in-memory grant
+registry to lose on a service restart.
+
+The host configures a local stdio MCP server, this same binary in `agent-host
+mcp` mode. Copilot receives `--additional-mcp-config <JSON>` and Claude receives
+`--mcp-config <JSON>` (both accept a top-level `mcpServers` object). The command
+is the host executable's absolute path, arguments `["mcp"]`, and the server's
+`env` supplies a fixed finish URL and only the limited capability. Copilot's
+server also declares `type: "stdio"` and `tools: ["finish_workspace"]`; Claude
+uses `type: "stdio"`. Both CLIs launch it under the unprivileged agent user.
+There is no HTTP listener inside the box and no completion marker file.
+The custom agent command receives the same JSON as `WORKSPACES_MCP_CONFIG`.
+The capability is intentionally readable by the coding agent; the full box
+token remains exclusively in the privileged host.
+
+The newline-delimited JSON-RPC server handles MCP initialization, notifications,
+ping, `tools/list` and `tools/call`. Its only tool, `finish_workspace`, has an
+empty object input schema: no caller-supplied workspace, turn or URL. It posts
+the configured `POST messages/{id}/finish` with the capability bearer token,
+no body, no redirects and bounded timeouts. HTTP/network failures are explicit
+MCP tool errors, not successful completion. The service validates the hash,
+workspace, message, expiry and running state. It accepts neither a full box
+token nor another turn's capability here, and the capability authorizes no
+other internal route. Requests with pending work are rejected.
+
+An accepted request returns `202` (idempotently during the turn) and persists
+`requested` plus `expiresAt = now` in one workspace CAS, atomically updating the
+expiry index. It does **not** stop the turn. New message delivery clears the
+capability and intent and renews TTL by workspace CAS; cancellation remains
+durable even if the new message is subsequently cancelled or drained.
+Before saving a result, completion closes the capability by workspace CAS,
+serializing with requests so a stale request cannot slip in after success.
+The normal result stays `{answer}` or `{error}`: no `done` flag.
+The host wipes credentials and ships final events before posting that result.
+A successful result preserves the armed expiry, while failure restores normal
+TTL. The sweep additionally checks the persisted result: running turns wait;
+failed/lost/cancelled or missing results cancel the intent and restore TTL.
+Only a saved `done` result with no queued/running messages can reach the normal
+termination path. Thus a crash between result storage and the activity update
+is safe, and the durable expiry index recovers the request across restarts.
+Expiry of the capability prevents new requests; it does not undo an already
+accepted intent. A request not accepted within the hour cannot finish the box;
+the tool reports rejection and ordinary workspace TTL remains the fallback.
+
+Rollout: deploy the service before the new box image. Older agent hosts keep
+posting ordinary results and fall back to TTL/manual termination; a new host
+requires the capability endpoint and fails a turn explicitly if it cannot
+obtain its grant. Existing boxes must be recreated on the new image to gain
+the tool. No public API or `MessageResult` migration is needed.
+
 ## Box layout
 
 Everything Workspaces itself keeps in a box is outside `/work`, so `/work` is
@@ -447,7 +505,9 @@ when the current state began.
   workspace and drops index rows that no longer match the record. A workspace
   with a queued or running message, or mid transition (`creating`,
   `hibernating`, `resuming`), is skipped and retried next pass: a running turn
-  is never cut off, and finishing it bumps `expiresAt` anyway. Otherwise it is
+  is never cut off, and finishing it normally bumps `expiresAt`. A graceful
+  finish preserves immediate expiry only after a saved successful result
+  (see above). Otherwise it is
   **terminated** through the same path as `DELETE`: an etag CAS moves it to
   `terminating` with `expiresAt` now (a concurrent write wins and the next pass
   retries), queued and running messages are marked `cancelled`, the box (and

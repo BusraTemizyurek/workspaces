@@ -804,6 +804,9 @@ impl AgentHost {
         ]
         .map(String::from)
         .into();
+        if let Some((_, Some(config))) = env.iter().find(|(k, _)| k == "WORKSPACES_MCP_CONFIG") {
+            args.extend(["--additional-mcp-config".into(), config.clone()]);
+        }
         if started {
             // --resume takes an optional value, so attach it.
             args.push(format!("--resume={}", self.0.session_id));
@@ -832,6 +835,9 @@ impl AgentHost {
         let mut args: Vec<String> = ["-p", text, "--dangerously-skip-permissions"]
             .map(String::from)
             .into();
+        if let Some((_, Some(config))) = env.iter().find(|(k, _)| k == "WORKSPACES_MCP_CONFIG") {
+            args.extend(["--mcp-config".into(), config.clone()]);
+        }
         if started {
             args.extend(["--resume".into(), self.0.session_id.clone()]);
         } else {
@@ -1218,35 +1224,43 @@ impl AgentHost {
         let refresh = Stop::default();
         let token_path = format!("/messages/{}/github-token", encode(&id));
         let copilot = self.0.opts.agent == Agent::Copilot;
-        let outcome = match self
-            .credentials(&token_path, &credentials, &refresh, copilot)
-            .await
-        {
-            Ok(mut env) => match self.agent_token(&id).await {
-                Ok(token) => {
-                    // Copilot otherwise gives up on background agents 600 s after the main turn ends.
-                    env.push((
-                        "COPILOT_TASK_WAIT_TIMEOUT_SECONDS".into(),
-                        Some(ttl_seconds.to_string()),
-                    ));
-                    let text = match instructions.as_deref() {
-                        Some(i) if !self.session_started() => format!("{i}\n\n{text}"),
-                        _ => text,
-                    };
-                    self.run_agent(&text, env, token.as_deref()).await
-                }
-                Err(e) => Outcome {
-                    exit_code: 1,
-                    stdout: String::new(),
-                    stderr: e,
-                },
-            },
-            Err(e) => Outcome {
-                exit_code: 1,
-                stdout: String::new(),
-                stderr: e,
-            },
-        };
+        let outcome: Res<Outcome> = async {
+            let mut env = self
+                .credentials(&token_path, &credentials, &refresh, copilot)
+                .await?;
+            let token = self.agent_token(&id).await?;
+            let path = format!("/messages/{}/finish-capability", encode(&id));
+            let res = self.send(reqwest::Method::POST, &path, None).await?;
+            if !res.status().is_success() {
+                return Err(failure("finish capability", res).await);
+            }
+            let grant: Value = res.json().await.map_err(|e| e.to_string())?;
+            let capability = grant["token"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing finish capability")?;
+            let command = std::env::current_exe().map_err(|e| e.to_string())?;
+            let endpoint = format!("{}/messages/{}/finish", self.0.base, encode(&id));
+            let config =
+                crate::mcp::config(&command.to_string_lossy(), &endpoint, capability, copilot);
+            env.push(("WORKSPACES_MCP_CONFIG".into(), Some(config.to_string())));
+            // Copilot otherwise gives up on background agents 600 s after the main turn ends.
+            env.push((
+                "COPILOT_TASK_WAIT_TIMEOUT_SECONDS".into(),
+                Some(ttl_seconds.to_string()),
+            ));
+            let text = match instructions.as_deref() {
+                Some(i) if !self.session_started() => format!("{i}\n\n{text}"),
+                _ => text,
+            };
+            Ok(self.run_agent(&text, env, token.as_deref()).await)
+        }
+        .await;
+        let outcome = outcome.unwrap_or_else(|e| Outcome {
+            exit_code: 1,
+            stdout: String::new(),
+            stderr: e,
+        });
         refresh.trigger();
         // Before the result: once it is in, the service may snapshot the box.
         self.wipe().await;
